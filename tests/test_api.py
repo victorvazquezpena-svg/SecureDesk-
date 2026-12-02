@@ -1287,3 +1287,31 @@ def test_logout_correcto():
         datos = respuesta_despues.get_json()
 
         assert datos["error"] == "usuario no autenticado"
+
+        # -------------------------------------------------------------------
+# TEST - CREAR TICKET CON TÍTULO NUMÉRICO
+# -------------------------------------------------------------------
+
+def test_create_item_titulo_numerico():
+
+    app.config["TESTING"] = True
+
+    with app.test_client() as client:
+
+        # Registramos e iniciamos sesión
+        client.post("/api/register", json={"username": "victor", "password": "Clave-1234"})
+        client.post("/api/login", json={"username": "victor", "password": "Clave-1234"})
+
+        # Intentamos crear un ticket con un número como título
+        respuesta = client.post(
+            "/api/items",
+            json={
+                "title": 123,
+                "text": "Problema",
+                "category": "Red",
+                "priority": "Alta"
+            }
+        )
+
+        # La API debería rechazarlo
+        assert respuesta.status_code == 400 
