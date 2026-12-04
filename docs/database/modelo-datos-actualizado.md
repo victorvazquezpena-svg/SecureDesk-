@@ -4,4 +4,4 @@ El siguiente diagrama representa la estructura actualizada de la base de datos d
 
 En esta versión, además de la tabla de **usuarios**, se han definido tablas auxiliares para **categorías**, **prioridades** y **estados**, que se relacionan con la tabla principal de **incidencias**.
 
-![Modelo de datos actualizado de NoVa](./nova_database_schema_infographic.png)
+![Modelo de datos actualizado de NoVa](./NoVa Database Schema Infographic.png)
