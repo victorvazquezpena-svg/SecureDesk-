@@ -1,3 +1,9 @@
+# Importamos la función que permite conectar con MySQL.
+from database import conectar_mysql
+
+# Permite identificar errores específicos de MySQL.
+from mysql.connector import IntegrityError, Error
+
 #Importamos Flask para crear la aplicación web
 # request nos permite leer los datos que envía el cliente.
 # jsonify convierte diccionarios/listas de Python en JSON.
@@ -125,35 +131,93 @@ def register():
     username = datos.get("username")
     password = datos.get("password")
 
-    # Si falta username o password, rechazamos la petición (400).
-    if not username or not password:
+    # Comprobamos que el usuario y la contraseña sean cadenas de texto.
+    if not isinstance(username, str) or not isinstance(password, str):
         return jsonify({
-            "error": "datos no válidos"
+            "error": "el usuario y la contraseña deben ser texto"
         }), 400
 
-    # Comprobamos que el nombre de usuario no esté registrado
-    if username in usuarios:
+    # Eliminamos espacios al principio y al final del nombre.
+    username = username.strip()
+
+    # Comprobamos que no estén vacíos.
+    if not username or not password:
+        return jsonify({
+            "error": "el usuario y la contraseña son obligatorios"
+        }), 400
+
+    # La columna nombre_usuario de MySQL permite 50 caracteres.
+    if len(username) > 50:
+        return jsonify({
+            "error": "el usuario no puede superar los 50 caracteres"
+        }), 400
+
+    # ----------------------------------------------------
+    # REGISTRO DE USUARIOS EN MYSQL
+    # ----------------------------------------------------
+
+    # Generamos un hash seguro de la contraseña.
+    # Nunca almacenamos la contraseña original.
+    password_hash = generate_password_hash(password)
+
+    conexion = None
+    cursor = None
+
+    try:
+        # Abrimos la conexión con la base de datos nova.
+        conexion = conectar_mysql()
+
+        # El cursor permite ejecutar instrucciones SQL.
+        cursor = conexion.cursor()
+
+        # Insertamos el nuevo usuario en MySQL.
+        # Los valores se pasan mediante parámetros (%s)
+        # para evitar inyecciones SQL.
+        consulta = """
+            INSERT INTO usuario
+                (nombre_usuario, password_hash)
+            VALUES (%s, %s)
+        """
+
+        cursor.execute(consulta, (username, password_hash))
+
+        # Confirmamos la inserción para guardar los datos.
+        conexion.commit()
+
+        # Devolvemos el mismo formato que antes.
+        return jsonify({
+            "username": username
+        }), 201
+
+    except IntegrityError:
+        # La columna nombre_usuario tiene una restricción UNIQUE.
+        # Si alguien intenta registrarse dos veces, MySQL
+        # rechaza el segundo registro.
+        if conexion:
+            conexion.rollback()
+
         return jsonify({
             "error": "el usuario ya existe"
         }), 409
 
-    # NUNCA guardamos la contraseña en texto plano.
-    #
-    # Por ejemplo:
-    #
-    # "Clave-1234"
-    #
-    # se transforma en algo parecido a:
-    #
-    # scrypt:32768:8:1$....
-    #
+    except Error:
+        # Si hay un problema con MySQL, no mostramos
+        # información interna de la base de datos al cliente.
+        if conexion:
+            conexion.rollback()
 
-    usuarios[username] = generate_password_hash(password)
+        return jsonify({
+            "error": "error interno al registrar el usuario"
+        }), 500
 
-    # El usuario se ha creado correctamente
-    return jsonify({
-        "username": username
-    }), 201
+    finally:
+        # Cerramos los recursos aunque se produzca un error.
+        if cursor:
+            cursor.close()
+
+        if conexion and conexion.is_connected():
+            conexion.close()
+
 
 # -------------------------------------------------------------------
 # LOGIN
@@ -164,53 +228,102 @@ def register():
 # POST /api/login
 #
 
+
+# -------------------------------------------------------------------
+# LOGIN DE USUARIOS CON MYSQL
+# -------------------------------------------------------------------
+
 @app.post("/api/login")
 def login():
 
+    # Recibimos los datos enviados desde el formulario.
     datos = request.get_json(silent=True) or {}
 
     username = datos.get("username")
     password = datos.get("password")
 
-    # Si faltan datos:
-    if not username or not password:
+    # Comprobamos que ambos datos sean textos
+    # y que no estén vacíos.
+    if (
+        not isinstance(username, str)
+        or not isinstance(password, str)
+        or not username.strip()
+        or not password
+    ):
         return jsonify({
             "error": "datos no válidos"
         }), 400
 
-    # Primero comprobamos si el usuario existe
-    if username not in usuarios:
+    # Aplicamos el mismo criterio al nombre que en el registro.
+    username = username.strip()
+
+    conexion = None
+    cursor = None
+
+    try:
+        # Abrimos la conexión con la base de datos nova.
+        conexion = conectar_mysql()
+
+        # Consultamos el usuario por su nombre.
+        # dictionary=True devuelve los campos con su nombre.
+        cursor = conexion.cursor(dictionary=True)
+
+        consulta = """
+            SELECT id, nombre_usuario, password_hash, activo
+            FROM usuario
+            WHERE nombre_usuario = %s
+        """
+
+        # Utilizamos parámetros para evitar inyecciones SQL.
+        cursor.execute(consulta, (username,))
+
+        # Recuperamos el resultado de la consulta.
+        usuario = cursor.fetchone()
+
+        # Si no existe o está desactivado,
+        # rechazamos el inicio de sesión.
+        if usuario is None or not usuario["activo"]:
+            return jsonify({
+                "error": "usuario o contraseña incorrectos"
+            }), 401
+
+        # Comparamos la contraseña introducida con
+        # el hash almacenado en MySQL.
+        if not check_password_hash(
+            usuario["password_hash"], password
+        ):
+            return jsonify({
+                "error": "usuario o contraseña incorrectos"
+            }), 401
+
+        # Las credenciales son correctas.
+        # Limpiamos cualquier sesión anterior.
+        session.clear()
+
+        # Guardamos el nombre y el ID del usuario.
+        session["username"] = usuario["nombre_usuario"]
+        session["user_id"] = usuario["id"]
+
+        # Mantenemos el mismo formato de respuesta
+        # que utiliza nuestro frontend JavaScript.
         return jsonify({
-            "error": "usuario o contraseña incorrectos"
-        }), 401
+            "message": "sesión iniciada correctamente",
+            "username": usuario["nombre_usuario"]
+        }), 200
 
-    # usuarios[username] contiene el HASH.
-    #
-    # check_password_hash compara:
-    #
-    # contraseña introducida
-    #        VS
-    # hash almacenado
-    #
-
-    if not check_password_hash(usuarios[username], password):
+    except Error:
+        # No mostramos errores internos de MySQL al navegador.
         return jsonify({
-            "error": "usuario o contraseña incorrectos"
-        }), 401
+            "error": "error interno al iniciar sesión"
+        }), 500
 
-    # Si llegamos aquí:
-    #
-    # usuario correcto
-    # contraseña correcta
-    #
-    # Guardamos el usuario en la sesión.
+    finally:
+        # Cerramos cursor y conexión.
+        if cursor:
+            cursor.close()
 
-    session["username"] = username
-
-    return jsonify({
-        "message": "sesión iniciada correctamente",
-        "username": username
-    }), 200
+        if conexion and conexion.is_connected():
+            conexion.close()
 
 
 # -------------------------------------------------------------------
@@ -715,13 +828,8 @@ def delete_item(ticket_id):
 @app.post("/api/logout")
 def logout():
 
-    # Eliminamos "username" de la sesión.
-    #
-    # session.pop() devuelve y elimina el valor.
-    #
-    # El segundo parámetro (None) evita que se produzca
-    # un error si no había ningún usuario conectado.
-    session.pop("username", None)
+    # Borramos todos los datos de sesión, incluido user_id.
+    session.clear()
 
     # 204 significa que la operación se ha realizado
     # correctamente pero no devolvemos contenido.
