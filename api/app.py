@@ -334,55 +334,99 @@ def login():
 #
 # GET /api/items
 #
+
+# -------------------------------------------------------------------
+# LISTAR INCIDENCIAS DESDE MYSQL
+# -------------------------------------------------------------------
+
 @app.get("/api/items")
 def get_items():
 
-    # Antes de hacer nada comprobamos que haya sesión.
-    #
-    # Si session no contiene "username",
-    # significa que nadie ha iniciado sesión.
-    if "username" not in session:
+    # Comprobamos que el usuario haya iniciado sesión.
+    if "user_id" not in session:
         return jsonify({
             "error": "usuario no autenticado"
         }), 401
 
-    # Recuperamos el nombre del usuario conectado
-    username = session["username"]
+    conexion = None
+    cursor = None
 
-    # Buscamos únicamente tickets cuyo propietario sea
-    # el usuario que ha iniciado sesión.
-    #
-    # Ejemplo:
-    #
-    # victor tiene tickets 1 y 3
-    # carlos tiene ticket 2
-    #
-    # Si inicia sesión victor:
-    #
-    # devolveremos 1 y 3.
-    #
-    
-    mis_tickets = [
-        {
-            "id": ticket["id"],
-            "title": ticket["title"],
-            "text": ticket["text"],
-            "category": ticket["category"],
-            "priority": ticket["priority"],
-            "status": ticket["status"],
-            "created_at": ticket["created_at"],
-            "updated_at": ticket["updated_at"]
-        }
+    try:
+        # Abrimos la conexión con MySQL.
+        conexion = conectar_mysql()
 
-        # Recorremos todos los tickets
-        for ticket in tickets
+        # dictionary=True nos permite acceder a las columnas
+        # mediante su nombre en vez de mediante su posición.
+        cursor = conexion.cursor(dictionary=True)
 
-        # Pero solo cogemos los que pertenecen al usuario
-        if ticket["owner"] == username
-    ]
+        # Recuperamos únicamente las incidencias del usuario.
+        # JOIN permite obtener los nombres de las categorías,
+        # prioridades y estados a partir de sus identificadores.
+        consulta = """
+            SELECT
+                i.id,
+                i.titulo AS title,
+                i.descripcion AS text,
+                c.nombre AS category,
+                p.nombre AS priority,
+                e.nombre AS status,
+                i.fecha_creacion AS created_at,
+                i.fecha_modificacion AS updated_at
 
-    # Devolvemos la lista como JSON
-    return jsonify(mis_tickets), 200
+            FROM incidencia AS i
+
+            INNER JOIN categoria AS c
+                ON i.categoria_id = c.id
+
+            INNER JOIN prioridad AS p
+                ON i.prioridad_id = p.id
+
+            INNER JOIN estado AS e
+                ON i.estado_id = e.id
+
+            WHERE i.usuario_id = %s
+
+            ORDER BY i.fecha_creacion DESC, i.id DESC
+        """
+
+        # El ID del usuario se obtiene de la sesión,
+        # nunca de un parámetro enviado desde JavaScript.
+        cursor.execute(consulta, (session["user_id"],))
+
+        # Recuperamos todas las incidencias encontradas.
+        incidencias = cursor.fetchall()
+
+        # Convertimos las fechas de MySQL a texto ISO 8601
+        # para que puedan enviarse correctamente como JSON.
+        for incidencia in incidencias:
+
+            if incidencia["created_at"] is not None:
+                incidencia["created_at"] = (
+                    incidencia["created_at"].isoformat()
+                )
+
+            if incidencia["updated_at"] is not None:
+                incidencia["updated_at"] = (
+                    incidencia["updated_at"].isoformat()
+                )
+
+        # Devolvemos un listado con las incidencias del usuario.
+        return jsonify(incidencias), 200
+
+    except Error:
+        # No mostramos información interna de la base de datos.
+        return jsonify({
+            "error": "error interno al consultar las incidencias"
+        }), 500
+
+    finally:
+        # Cerramos los recursos utilizados.
+        if cursor:
+            cursor.close()
+
+        if conexion and conexion.is_connected():
+            conexion.close()
+
 
 # -------------------------------------------------------------------
 # CREAR TICKET
@@ -391,125 +435,191 @@ def get_items():
 #
 # POST /api/items
 #
+
+# -------------------------------------------------------------------
+# CREAR INCIDENCIA EN MYSQL
+# -------------------------------------------------------------------
+
 @app.post("/api/items")
 def create_item():
 
-    # Le decimos a Python que queremos modificar la variable
-    # global siguiente_ticket_id.
-    global siguiente_ticket_id
-
-    # Solo un usuario autenticado puede crear tickets.
-    if "username" not in session:
+    # Solo los usuarios autenticados pueden crear incidencias.
+    # El ID se obtiene de la sesión, nunca del formulario.
+    if "user_id" not in session:
         return jsonify({
             "error": "usuario no autenticado"
         }), 401
 
-    # Leemos el JSON enviado por el cliente.
-    datos = request.get_json(silent=True) or {}
+    # Recibimos los datos enviados desde JavaScript.
+    datos = request.get_json(silent=True)
 
-    # Extraemos los campos.
+    # Comprobamos que hayamos recibido un objeto JSON.
+    if not isinstance(datos, dict):
+        return jsonify({
+            "error": "datos no válidos"
+        }), 400
+
     title = datos.get("title")
     text = datos.get("text")
     category = datos.get("category")
     priority = datos.get("priority")
 
-    # Todos los campos son obligatorios.
-    if not title or not text or not category or not priority:
+    # Comprobamos que todos los campos sean de tipo texto.
+    campos = [title, text, category, priority]
+
+    if not all(isinstance(campo, str) for campo in campos):
         return jsonify({
-            "error": "datos no válidos"
+            "error": "todos los campos deben ser texto"
         }), 400
 
-    # Solo permitimos estas categorías
-    categorias_permitidas = [
-        "Hardware",
-        "Software",
-        "Red",
-        "Acceso y cuentas",
-        "Otros"
-    ]
+    # Eliminamos espacios innecesarios.
+    title = title.strip()
+    text = text.strip()
+    category = category.strip()
+    priority = priority.strip()
 
-    # Y únicamente estas prioridades
-    prioridades_permitidas = [
-        "Baja",
-        "Media",
-        "Alta",
-        "Crítica"
-    ]
-
-    
-    # Si el usuario intenta enviar:
-    #
-    # "category": "Patatas"
-    #
-    # se rechaza.
-    if category not in categorias_permitidas:
+    # No permitimos campos vacíos.
+    if not all([title, text, category, priority]):
         return jsonify({
-            "error": "categoría no válida"
+            "error": "todos los campos son obligatorios"
         }), 400
 
-    # La misma lógica se aplica a la prioridad
-    if priority not in prioridades_permitidas:
+    # El esquema MySQL limita el título a 120 caracteres.
+    if len(title) > 120:
         return jsonify({
-            "error": "prioridad no válida"
+            "error": "el título no puede superar los 120 caracteres"
         }), 400
 
-    # Guardamos la fecha/hora actual.
-    #
-    # timezone.utc significa que usamos UTC.
-    #
-    # isoformat produce algo como:
-    #
-    # 2026-11-16T18:30:20+00:00
-    #
+    # Limitamos también la descripción a 2000 caracteres.
+    if len(text) > 2000:
+        return jsonify({
+            "error": "la descripción no puede superar los 2000 caracteres"
+        }), 400
 
-    fecha_actual = datetime.now(timezone.utc).isoformat()
+    conexion = None
+    cursor = None
 
-    # Contruimos el ticket.
-    nuevo_ticket = {
-        
-        # ID único del ticket
-        "id": siguiente_ticket_id,
-        # MUY IMPORTANTE:
-        # el propietario NO viene del cliente.
-        #
-        # Lo sacamos directamente de la sesión.
-        "owner": session["username"],
+    try:
+        # Conectamos con MySQL.
+        conexion = conectar_mysql()
+        cursor = conexion.cursor()
 
-        "title": title,
-        "text": text,
-        "category": category,
-        "priority": priority,
+        # Buscamos el ID de la categoría seleccionada.
+        cursor.execute(
+            "SELECT id FROM categoria WHERE nombre = %s",
+            (category,)
+        )
+        fila_categoria = cursor.fetchone()
 
-        # Los tickets nuevos siempre empiezan abiertos.
-        "status": "Abierta",
-        "created_at": fecha_actual,
-        "updated_at": fecha_actual
-    }
+        if fila_categoria is None:
+            return jsonify({
+                "error": "categoría no válida"
+            }), 400
 
-    # Añadimos el ticket a la lista.
-    tickets.append(nuevo_ticket)
+        categoria_id = fila_categoria[0]
 
-    # Preparamos el siguiente ID.
-    siguiente_ticket_id += 1
+        # Buscamos el ID de la prioridad seleccionada.
+        cursor.execute(
+            "SELECT id FROM prioridad WHERE nombre = %s",
+            (priority,)
+        )
+        fila_prioridad = cursor.fetchone()
+
+        if fila_prioridad is None:
+            return jsonify({
+                "error": "prioridad no válida"
+            }), 400
+
+        prioridad_id = fila_prioridad[0]
+
+        # Toda incidencia nueva comienza en estado Abierta.
+        cursor.execute(
+            "SELECT id FROM estado WHERE nombre = %s",
+            ("Abierta",)
+        )
+        fila_estado = cursor.fetchone()
+
+        if fila_estado is None:
+            return jsonify({
+                "error": "no existe el estado inicial"
+            }), 500
+
+        estado_id = fila_estado[0]
+
+        # Insertamos la incidencia y sus relaciones.
+        consulta = """
+            INSERT INTO incidencia (
+                titulo,
+                descripcion,
+                categoria_id,
+                prioridad_id,
+                usuario_id,
+                estado_id
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+        """
+
+        cursor.execute(consulta, (
+            title,
+            text,
+            categoria_id,
+            prioridad_id,
+            session["user_id"],
+            estado_id
+        ))
+
+        # Recuperamos el identificador generado por MySQL.
+        ticket_id = cursor.lastrowid
+
+        # Confirmamos la inserción.
+        conexion.commit()
+
+        # Recuperamos las fechas guardadas en MySQL.
+        cursor.execute("""
+            SELECT fecha_creacion, fecha_modificacion
+            FROM incidencia
+            WHERE id = %s
+        """, (ticket_id,))
+
+        fechas = cursor.fetchone()
+
+        # Mantenemos el mismo formato JSON de la API anterior.
+        respuesta = {
+            "id": ticket_id,
+            "title": title,
+            "text": text,
+            "category": category,
+            "priority": priority,
+            "status": "Abierta",
+            "created_at": fechas[0].isoformat(),
+            "updated_at": (
+                fechas[1].isoformat()
+                if fechas[1] is not None
+                else None
+            )
+        }
+
+        return jsonify(respuesta), 201
+
+    except Error:
+        # Evitamos dejar una inserción sin confirmar.
+        if conexion:
+            conexion.rollback()
+
+        # No exponemos información interna de MySQL.
+        return jsonify({
+            "error": "error interno al crear la incidencia"
+        }), 500
+
+    finally:
+        # Liberamos los recursos utilizados.
+        if cursor:
+            cursor.close()
+
+        if conexion and conexion.is_connected():
+            conexion.close()
 
 
-    # Construimos la respuesta.
-    #
-    # Fíjate que NO devolvemos "owner".
-    # El cliente no necesita conocer ese dato interno.
-    respuesta = {
-        "id": nuevo_ticket["id"],
-        "title": nuevo_ticket["title"],
-        "text": nuevo_ticket["text"],
-        "category": nuevo_ticket["category"],
-        "priority": nuevo_ticket["priority"],
-        "status": nuevo_ticket["status"],
-        "created_at": nuevo_ticket["created_at"],
-        "updated_at": nuevo_ticket["updated_at"]
-    }
-
-    # Ticket creado correctamente.
-    return jsonify(respuesta), 201
 
 
 # -------------------------------------------------------------------
