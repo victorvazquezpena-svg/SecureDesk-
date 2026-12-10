@@ -846,158 +846,258 @@ function obtenerClasePrioridad(prioridad) {
 //
 // Si estamos en otra página, como tickets.html,
 // este elemento no existe y formTicket será null.
+
 const formTicket = document.getElementById("form-ticket");
 
-
-// Solo ejecutamos este código si estamos realmente
-// en tickets-formulario.html.
+// Este código solamente se ejecuta en la página
+// tickets-formulario.html.
 if (formTicket) {
 
-    // Escuchamos cuándo el usuario pulsa el botón "Guardar".
+    // --------------------------------------------------
+    // IDENTIFICAR SI CREAMOS O EDITAMOS
+    // --------------------------------------------------
+
+    // Leemos los parámetros que aparecen en la URL.
+    // Por ejemplo: tickets-formulario.html?id=3
+    const parametros = new URLSearchParams(window.location.search);
+
+    // Recuperamos el identificador de la incidencia.
+    const idTexto = parametros.get("id");
+
+    // Si hay ID, estamos editando.
+    // Si no hay ID, estamos creando una incidencia.
+    const modoEdicion = idTexto !== null;
+
+    // Convertimos el ID a número.
+    const ticketId = Number(idTexto);
+
+    // Referencias a los campos del formulario.
+    const campoTitulo = document.getElementById("titulo");
+    const campoDescripcion = document.getElementById("descripcion");
+    const campoCategoria = document.getElementById("categoria");
+    const campoPrioridad = document.getElementById("prioridad");
+    const campoEstado = document.getElementById("estado");
+    const mensajeError = document.getElementById("mensaje-error");
+
+    // Función para mostrar errores al usuario.
+    function mostrarError(mensaje) {
+        mensajeError.textContent = mensaje;
+        mensajeError.classList.remove("oculto");
+    }
+
+    // --------------------------------------------------
+    // CARGAR DATOS DE LA INCIDENCIA QUE VAMOS A EDITAR
+    // --------------------------------------------------
+
+    async function cargarIncidencia() {
+
+        // Comprobamos que el ID recibido sea válido.
+        if (!Number.isInteger(ticketId) || ticketId <= 0) {
+            mostrarError("El identificador de la incidencia no es válido.");
+            return;
+        }
+
+        try {
+
+            // Pedimos a Flask las incidencias del usuario conectado.
+            const respuesta = await fetch("/api/items");
+
+            // Si no hay sesión, volvemos al login.
+            if (respuesta.status === 401) {
+                window.location.href = "login.html";
+                return;
+            }
+
+            // Comprobamos que la consulta haya funcionado.
+            if (!respuesta.ok) {
+                mostrarError("No se han podido cargar las incidencias.");
+                return;
+            }
+
+            // Convertimos la respuesta JSON a un array.
+            const incidencias = await respuesta.json();
+
+            // Buscamos la incidencia cuyo ID coincide
+            // con el que aparece en la URL.
+            const incidencia = incidencias.find(function (ticket) {
+                return ticket.id === ticketId;
+            });
+
+            // Si no encontramos la incidencia,
+            // no permitimos modificarla.
+            if (!incidencia) {
+                mostrarError("La incidencia no existe o no tienes acceso.");
+                return;
+            }
+
+            // --------------------------------------------------
+            // RELLENAR EL FORMULARIO
+            // --------------------------------------------------
+
+            campoTitulo.value = incidencia.title;
+            campoDescripcion.value = incidencia.text;
+            campoCategoria.value = incidencia.category;
+            campoPrioridad.value = incidencia.priority;
+            campoEstado.value = incidencia.status;
+
+        } catch (error) {
+
+            mostrarError("No se ha podido conectar con el servidor.");
+
+            console.error("Error al cargar la incidencia:", error);
+        }
+    }
+
+    // --------------------------------------------------
+    // PREPARAR FORMULARIO SEGÚN EL MODO
+    // --------------------------------------------------
+
+    if (modoEdicion) {
+
+        // Estamos editando una incidencia existente.
+        cargarIncidencia();
+
+    } else {
+
+        // Estamos creando una nueva incidencia.
+        // El estado inicial siempre será Abierta.
+        campoEstado.value = "Abierta";
+
+        // No permitimos seleccionar otro estado al crear.
+        campoEstado.disabled = true;
+    }
+
+    // --------------------------------------------------
+    // GUARDAR INCIDENCIA
+    // --------------------------------------------------
+
     formTicket.addEventListener("submit", async function (evento) {
 
-        // Evitamos que el navegador envíe el formulario
-        // de la forma tradicional y recargue la página.
+        // Evitamos el envío tradicional del formulario.
         evento.preventDefault();
 
-
-        // --------------------------------------------------
-        // RECOGER DATOS DEL FORMULARIO
-        // --------------------------------------------------
-
-        // Obtenemos el título introducido por el usuario.
-        const title =
-            document.getElementById("titulo").value;
-
-
-        // Obtenemos la descripción.
-        //
-        // En nuestro backend este campo se llama "text".
-        const text =
-            document.getElementById("descripcion").value;
-
-
-        // Obtenemos la categoría seleccionada.
-        const category =
-            document.getElementById("categoria").value;
-
-
-        // Obtenemos la prioridad.
-        const priority =
-            document.getElementById("prioridad").value;
-
-
-        // Caja donde mostraremos posibles errores.
-        const mensajeError =
-            document.getElementById("mensaje-error");
-
-
-        // Ocultamos posibles errores anteriores.
+        // Ocultamos errores anteriores.
         mensajeError.classList.add("oculto");
 
+        // Recogemos los valores del formulario.
+        const title = campoTitulo.value.trim();
+        const text = campoDescripcion.value.trim();
+        const category = campoCategoria.value;
+        const priority = campoPrioridad.value;
+        const status = campoEstado.value;
 
         // --------------------------------------------------
-        // COMUNICACIÓN CON FLASK
+        // COMPROBAR CAMPOS
+        // --------------------------------------------------
+
+        if (!title || !text || !category || !priority) {
+            mostrarError("Todos los campos son obligatorios.");
+            return;
+        }
+
+        if (title.length > 120) {
+            mostrarError("El título no puede superar los 120 caracteres.");
+            return;
+        }
+
+        if (text.length > 2000) {
+            mostrarError("La descripción no puede superar los 2000 caracteres.");
+            return;
+        }
+
+        // --------------------------------------------------
+        // PREPARAR PETICIÓN A FLASK
+        // --------------------------------------------------
+
+        // Por defecto vamos a crear una incidencia.
+        let url = "/api/items";
+        let metodo = "POST";
+
+        // Si estamos editando, cambiamos la URL
+        // y utilizamos el método PUT.
+        if (modoEdicion) {
+
+            if (!Number.isInteger(ticketId) || ticketId <= 0) {
+                mostrarError("El identificador no es válido.");
+                return;
+            }
+
+            url = "/api/items/" + ticketId;
+            metodo = "PUT";
+        }
+
+        // Preparamos los datos que enviamos a Flask.
+        const datos = {
+            title: title,
+            text: text,
+            category: category,
+            priority: priority
+        };
+
+        // El backend solamente necesita el estado
+        // cuando estamos modificando una incidencia.
+        if (modoEdicion) {
+            datos.status = status;
+        }
+
+        // --------------------------------------------------
+        // ENVIAR DATOS A FLASK
         // --------------------------------------------------
 
         try {
 
-            // Enviamos una petición POST al endpoint
-            // encargado de crear tickets.
-            const respuesta = await fetch("/api/items", {
+            const respuesta = await fetch(url, {
 
-                method: "POST",
+                method: metodo,
 
                 headers: {
                     "Content-Type": "application/json"
                 },
 
-                // Convertimos los datos del formulario
-                // en JSON.
-                body: JSON.stringify({
-
-                    title: title,
-
-                    text: text,
-
-                    category: category,
-
-                    priority: priority
-
-                })
-
+                body: JSON.stringify(datos)
             });
 
-
-            // --------------------------------------------------
-            // USUARIO SIN SESIÓN
-            // --------------------------------------------------
-
-            // Si Flask responde 401 significa que la sesión
-            // no existe o ha caducado.
+            // Si la sesión ha caducado, volvemos al login.
             if (respuesta.status === 401) {
-
-                // Mandamos al usuario nuevamente al login.
                 window.location.href = "login.html";
-
                 return;
             }
 
-
             // --------------------------------------------------
-            // TICKET CREADO CORRECTAMENTE
+            // OPERACIÓN CORRECTA
             // --------------------------------------------------
 
-            // Nuestro backend devuelve 201 cuando crea
-            // correctamente una incidencia.
-            if (respuesta.status === 201) {
+            // POST devuelve 201 cuando crea una incidencia.
+            // PUT devuelve 200 cuando modifica una incidencia.
+            if (
+                (metodo === "POST" && respuesta.status === 201) ||
+                (metodo === "PUT" && respuesta.status === 200)
+            ) {
 
-                // Una vez creado el ticket volvemos
-                // al listado de incidencias.
+                // Volvemos al listado para ver los cambios.
                 window.location.href = "tickets.html";
 
                 return;
             }
 
-
             // --------------------------------------------------
-            // ERROR AL CREAR EL TICKET
+            // MOSTRAR ERRORES
             // --------------------------------------------------
 
-            // Si Flask responde, por ejemplo:
-            //
-            // 400 Bad Request
-            //
-            // intentamos leer el mensaje de error.
-            const datos = await respuesta.json();
+            // Leemos el mensaje enviado por Flask.
+            const resultado = await respuesta.json();
 
-
-            mensajeError.textContent =
-                datos.error ||
-                "No se ha podido crear la incidencia.";
-
-
-            // Mostramos el mensaje.
-            mensajeError.classList.remove("oculto");
-
+            mostrarError(
+                resultado.error || "No se ha podido guardar la incidencia."
+            );
 
         } catch (error) {
 
-            // Este bloque se ejecutará si hay algún problema
-            // comunicándose con Flask.
+            mostrarError("No se ha podido conectar con el servidor.");
 
-            mensajeError.textContent =
-                "No se ha podido conectar con el servidor.";
-
-
-            mensajeError.classList.remove("oculto");
-
-
-            console.error(
-                "Error al crear la incidencia:",
-                error
-            );
+            console.error("Error al guardar la incidencia:", error);
         }
 
     });
+
 }

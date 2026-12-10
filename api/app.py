@@ -646,208 +646,195 @@ def create_item():
 # ticket_id = 3
 #
 
+
+# -------------------------------------------------------------------
+# MODIFICAR INCIDENCIA EN MYSQL
+# -------------------------------------------------------------------
+
 @app.put("/api/items/<int:ticket_id>")
 def update_item(ticket_id):
 
-    # Antes de modificar nada comprobamoos que haya un usuario autenticado.
-    #
-    # Si no existe "username" dentro de session,
-    # significa que el usuario no ha iniciado sesión.
-    if "username" not in session:
+    # Solo los usuarios autenticados pueden editar incidencias.
+    if "user_id" not in session:
         return jsonify({
             "error": "usuario no autenticado"
         }), 401
 
-    # -------------------------------------------------------------------
-    # BUSCAR EL TICKET
-    # -------------------------------------------------------------------
-    
-    # Inicialmente suponemos que no hemos encontrado ningún ticket.
-    ticket_encontrado = None
+    # Recibimos los datos enviados desde el formulario.
+    datos = request.get_json(silent=True)
 
-    # Recorremos uno por uno todos los tickets guardados en memoria.
-    for ticket in tickets:
-        # Comparamos el ID del ticket actual con el ID recibido en la URL.
-        #
-        # Ejemplo:
-        #
-        # URL:
-        # PUT /api/items/3
-        #
-        # ticket_id = 3
-        #
-        # Si encontramos:
-        #
-        # ticket["id"] == 3
-        #
-        # significa que hemos encontrado el ticket solicitado.    
-        if ticket["id"] == ticket_id:
-
-            # Guardamos ese ticket en una variable.
-            ticket_encontrado = ticket
-
-            # Ya no necesitamos seguir recorriendo la lista.
-            break
-
-    # Si después de recorrer todos los tickets seguimos teniendo None,
-    # significa que no existe ningún ticket con ese ID.
-    if ticket_encontrado is None:
+    # Comprobamos que el contenido sea un objeto JSON.
+    if not isinstance(datos, dict):
         return jsonify({
-            "error": "ticket no encontrado"
-        }), 404
+            "error": "datos no válidos"
+        }), 400
 
-    
-    # -------------------------------------------------------------------
-    # COMPROBAR PROPIETARIO
-    # -------------------------------------------------------------------
-
-    # Aunque el ticket exista, todavía tenemos que comprobar
-    # que pertenezca al usuario que ha iniciado sesión.
-    #
-    # Ejemplo:
-    #
-    # ticket:
-    # owner = "carlos"
-    #
-    # sesión:
-    # username = "victor"
-    #
-    # Carlos != Victor
-    #
-    # Por tanto Victor NO puede modificar ese ticket.
-    if ticket_encontrado["owner"] != session["username"]:
-        return jsonify({
-            "error": "ticket no encontrado"
-        }), 404
-
-    # Devolvemos también 404 cuando el ticket pertenece a otro usuario.
-    #
-    # Así no revelamos si el ticket realmente existe o pertenece
-    # a otra persona.
-
-
-    # -------------------------------------------------------------------
-    # LEER LOS NUEVOS DATOS
-    # -------------------------------------------------------------------
-
-    # Leemos el JSON enviado por el cliente.
-    #
-    # Ejemplo:
-    #
-    # {
-    #     "title": "Problema VPN corporativa",
-    #     "text": "Sigue sin funcionar",
-    #     "category": "Red",
-    #     "priority": "Alta",
-    #     "status": "En progreso"
-    # }
-    #
-    datos = request.get_json(silent=True) or {}
-    
-    # Extraer todos los campos recibidos.
     title = datos.get("title")
     text = datos.get("text")
     category = datos.get("category")
     priority = datos.get("priority")
     status = datos.get("status")
 
+    # Todos los campos deben ser cadenas de texto.
+    campos = [title, text, category, priority, status]
 
-    # Para esta ruta PUT exigimos todos los campos.
-    #
-    # Si falta cualquiera de ellos, rechazamos la petición.
-    if not title or not text or not category or not priority or not status:
+    if not all(isinstance(campo, str) for campo in campos):
         return jsonify({
-            "error": "datos no válidos"
+            "error": "todos los campos deben ser texto"
         }), 400
 
-    # -------------------------------------------------------------------
-    # VALIDAR CATEGORÍA
-    # -------------------------------------------------------------------
-    
-    # Categorías permitidas por NoVa.
-    categorias_permitidas = [
-        "Hardware",
-        "Software",
-        "Red",
-        "Acceso y cuentas",
-        "Otros"
-    ]
+    # Eliminamos espacios innecesarios.
+    title = title.strip()
+    text = text.strip()
+    category = category.strip()
+    priority = priority.strip()
+    status = status.strip()
 
-    # Prioridades permitidas.
-    prioridades_permitidas = [
-        "Baja",
-        "Media",
-        "Alta",
-        "Crítica"
-    ]
-
-    # Estados permitidos
-    estados_permitidos = [
-        "Abierta",
-        "En progreso",
-        "Resuelta",
-        "Cerrada"
-    ]
-
-    # Comprobamos que la categoría enviada sea válida.
-    if category not in categorias_permitidas:
+    # No permitimos campos vacíos.
+    if not all([title, text, category, priority, status]):
         return jsonify({
-            "error": "categoría no válida"
-        }), 400
-    
-    # Comprobamos que la prioridad sea válida.
-    if priority not in prioridades_permitidas:
-        return jsonify({
-            "error": "prioridad no válida"
-        }), 400
-    
-    # Comprobamos que el estado sea uno de los permitidos.
-    if status not in estados_permitidos:
-        return jsonify({
-            "error": "estado no válido"
+            "error": "todos los campos son obligatorios"
         }), 400
 
-    # -------------------------------------------------------------------
-    # ACTUALIZAR EL TICKET
-    # -------------------------------------------------------------------
+    # Respetamos los límites establecidos para la API.
+    if len(title) > 120:
+        return jsonify({
+            "error": "el título no puede superar los 120 caracteres"
+        }), 400
 
-    # Una vez realizadas todas las comprobaciones,
-    # modificamos los valores del ticket existente.
-    ticket_encontrado["title"] = title
-    ticket_encontrado["text"] = text
-    ticket_encontrado["category"] = category
-    ticket_encontrado["priority"] = priority
-    ticket_encontrado["status"] = status
+    if len(text) > 2000:
+        return jsonify({
+            "error": "la descripción no puede superar los 2000 caracteres"
+        }), 400
 
+    conexion = None
+    cursor = None
 
-    # La fecha de creación NO cambia.
-    #
-    # Solo actualizamos la fecha de modificación para indicar
-    # cuándo se realizó el último cambio.
-    ticket_encontrado["updated_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        # Abrimos la conexión con la base de datos.
+        conexion = conectar_mysql()
+        cursor = conexion.cursor(dictionary=True)
 
+        # Buscamos la incidencia, pero únicamente si pertenece
+        # al usuario que ha iniciado sesión.
+        cursor.execute("""
+            SELECT id
+            FROM incidencia
+            WHERE id = %s AND usuario_id = %s
+        """, (ticket_id, session["user_id"]))
 
-    # -------------------------------------------------------------------
-    # PREPARAR RESPUESTA
-    # -------------------------------------------------------------------
-    
-    # Construimos el JSON que devolveremos al cliente.
-    #
-    # Igual que al crear tickets, no devolvemos "owner"
-    # porque es información interna del servidor.
-    respuesta = {
-        "id": ticket_encontrado["id"],
-        "title": ticket_encontrado["title"],
-        "text": ticket_encontrado["text"],
-        "category": ticket_encontrado["category"],
-        "priority": ticket_encontrado["priority"],
-        "status": ticket_encontrado["status"],
-        "created_at": ticket_encontrado["created_at"],
-        "updated_at": ticket_encontrado["updated_at"]
-    }
+        if cursor.fetchone() is None:
+            return jsonify({
+                "error": "ticket no encontrado"
+            }), 404
 
-    # Devolvemos el ticket actualizado y código 200 OK.
-    return jsonify(respuesta), 200
+        # Buscamos el identificador de la categoría.
+        cursor.execute(
+            "SELECT id FROM categoria WHERE nombre = %s",
+            (category,)
+        )
+        fila_categoria = cursor.fetchone()
+
+        if fila_categoria is None:
+            return jsonify({
+                "error": "categoría no válida"
+            }), 400
+
+        # Buscamos el identificador de la prioridad.
+        cursor.execute(
+            "SELECT id FROM prioridad WHERE nombre = %s",
+            (priority,)
+        )
+        fila_prioridad = cursor.fetchone()
+
+        if fila_prioridad is None:
+            return jsonify({
+                "error": "prioridad no válida"
+            }), 400
+
+        # Buscamos el identificador del estado.
+        cursor.execute(
+            "SELECT id FROM estado WHERE nombre = %s",
+            (status,)
+        )
+        fila_estado = cursor.fetchone()
+
+        if fila_estado is None:
+            return jsonify({
+                "error": "estado no válido"
+            }), 400
+
+        # Actualizamos los datos de la incidencia en MySQL.
+        # Incluimos usuario_id en el WHERE como protección
+        # adicional para impedir cambios sobre tickets ajenos.
+        cursor.execute("""
+            UPDATE incidencia
+            SET
+                titulo = %s,
+                descripcion = %s,
+                categoria_id = %s,
+                prioridad_id = %s,
+                estado_id = %s,
+                fecha_modificacion = UTC_TIMESTAMP()
+            WHERE id = %s AND usuario_id = %s
+        """, (
+            title,
+            text,
+            fila_categoria["id"],
+            fila_prioridad["id"],
+            fila_estado["id"],
+            ticket_id,
+            session["user_id"]
+        ))
+
+        # Confirmamos los cambios.
+        conexion.commit()
+
+        # Recuperamos las fechas almacenadas en MySQL.
+        cursor.execute("""
+            SELECT fecha_creacion, fecha_modificacion
+            FROM incidencia
+            WHERE id = %s AND usuario_id = %s
+        """, (ticket_id, session["user_id"]))
+
+        fechas = cursor.fetchone()
+
+        if fechas is None:
+            return jsonify({
+                "error": "ticket no encontrado"
+            }), 404
+
+        # Respondemos con el formato que espera JavaScript.
+        respuesta = {
+            "id": ticket_id,
+            "title": title,
+            "text": text,
+            "category": category,
+            "priority": priority,
+            "status": status,
+            "created_at": fechas["fecha_creacion"].isoformat(),
+            "updated_at": fechas["fecha_modificacion"].isoformat()
+        }
+
+        return jsonify(respuesta), 200
+
+    except Error:
+        # Deshacemos los cambios pendientes si MySQL falla.
+        if conexion:
+            conexion.rollback()
+
+        return jsonify({
+            "error": "error interno al modificar la incidencia"
+        }), 500
+
+    finally:
+        # Cerramos los recursos utilizados.
+        if cursor:
+            cursor.close()
+
+        if conexion and conexion.is_connected():
+            conexion.close()
+
 
 
 
