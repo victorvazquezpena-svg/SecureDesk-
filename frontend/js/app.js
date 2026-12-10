@@ -728,6 +728,88 @@ async function cargarTickets() {
 
             botonEliminar.textContent = "Eliminar";
 
+            // --------------------------------------------------
+            // ELIMINAR INCIDENCIA DESDE EL FRONTEND
+            // --------------------------------------------------
+
+            // Escuchamos cuando el usuario pulsa Eliminar.
+            botonEliminar.addEventListener("click", async function () {
+
+                // Pedimos confirmación para evitar borrados
+                // accidentales.
+                const confirmado = window.confirm(
+                    "¿Seguro que quieres eliminar esta incidencia?"
+                );
+
+                // Si pulsa Cancelar, no hacemos nada.
+                if (!confirmado) {
+                    return;
+                }
+
+                // Desactivamos el botón para evitar que el
+                // usuario pulse varias veces mientras se borra.
+                botonEliminar.disabled = true;
+
+                try {
+
+                    // Enviamos a Flask una petición DELETE
+                    // con el ID de la incidencia seleccionada.
+                    const respuesta = await fetch(
+                        "/api/items/" + ticket.id,
+                        {
+                            method: "DELETE"
+                        }
+                    );
+
+                    // Si la sesión ha caducado,
+                    // volvemos al login.
+                    if (respuesta.status === 401) {
+                        window.location.href = "login.html";
+                        return;
+                    }
+
+                    // HTTP 204 indica que MySQL ha eliminado
+                    // correctamente la incidencia.
+                    if (respuesta.status === 204) {
+
+                        // Recargamos la página para consultar
+                        // de nuevo las incidencias en MySQL.
+                        window.location.reload();
+
+                        return;
+                    }
+
+                    // Si Flask devuelve un error, intentamos
+                    // obtener su descripción.
+                    const datos = await respuesta.json();
+
+                    alert(
+                        datos.error ||
+                        "No se ha podido eliminar la incidencia."
+                    );
+
+                } catch (error) {
+
+                    // Error de conexión con Flask.
+                    alert(
+                        "No se ha podido conectar con el servidor."
+                    );
+
+                    console.error(
+                        "Error al eliminar la incidencia:",
+                        error
+                    );
+
+                } finally {
+
+                    // Volvemos a activar el botón si seguimos
+                    // en la página.
+                    botonEliminar.disabled = false;
+                }
+
+            });
+
+
 
             // Añadimos los botones.
             acciones.appendChild(botonEditar);

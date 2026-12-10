@@ -849,69 +849,130 @@ def update_item(ticket_id):
 # DELETE /api/items/1
 #
 # El número final corresponde al ID del ticket que queremos borrar.
+
+# -------------------------------------------------------------------
+# ELIMINAR INCIDENCIA DE MYSQL
+# -------------------------------------------------------------------
+
 @app.delete("/api/items/<int:ticket_id>")
 def delete_item(ticket_id):
 
-    # Solo un usuario autenticado puede eliminar tickets.
-    if "username" not in session:
+    # ----------------------------------------------------
+    # COMPROBAR AUTENTICACIÓN
+    # ----------------------------------------------------
+
+    # Comprobamos que el usuario haya iniciado sesión.
+    # El ID del usuario se obtiene de la sesión de Flask,
+    # nunca de los datos enviados desde el navegador.
+    if "user_id" not in session:
         return jsonify({
             "error": "usuario no autenticado"
         }), 401
 
+    # Inicializamos las variables de conexión.
+    conexion = None
+    cursor = None
 
-    # -------------------------------------------------------------------
-    # BUSCAR EL TICKET
-    # -------------------------------------------------------------------
+    try:
 
-    # Inicialmente no hemos encontrado ningún ticket.
-    ticket_encontrado = None
+        # ----------------------------------------------------
+        # CONECTAR CON MYSQL
+        # ----------------------------------------------------
 
+        # Abrimos la conexión utilizando database.py.
+        conexion = conectar_mysql()
 
-    # Recorremos la lista de tickets.
-    for ticket in tickets:
+        # Creamos un cursor para ejecutar consultas SQL.
+        cursor = conexion.cursor()
 
-        # Si encontramos el ID recibido en la URL,
-        # guardamos ese ticket.
-        if ticket["id"] == ticket_id:
-            ticket_encontrado = ticket
-            break
+        # ----------------------------------------------------
+        # ELIMINAR LA INCIDENCIA
+        # ----------------------------------------------------
 
+        # Eliminamos únicamente la incidencia que tenga:
+        #
+        # 1. El ID recibido en la URL.
+        # 2. El usuario propietario igual al de la sesión.
+        #
+        # Por ejemplo:
+        #
+        # DELETE /api/items/3
+        #
+        # Si el usuario conectado tiene ID 1,
+        # MySQL ejecutará una consulta equivalente a:
+        #
+        # DELETE FROM incidencia
+        # WHERE id = 3 AND usuario_id = 1;
+        #
+        # Utilizamos %s para evitar inyecciones SQL.
 
-    # Si no existe ningún ticket con ese ID,
-    # devolvemos 404.
-    if ticket_encontrado is None:
+        consulta = """
+            DELETE FROM incidencia
+            WHERE id = %s AND usuario_id = %s
+        """
+
+        cursor.execute(consulta, (
+            ticket_id,
+            session["user_id"]
+        ))
+
+        # ----------------------------------------------------
+        # COMPROBAR SI SE HA ELIMINADO
+        # ----------------------------------------------------
+
+        # rowcount indica cuántas filas ha eliminado MySQL.
+        #
+        # Si es 0, puede significar:
+        # - Que la incidencia no existe.
+        # - Que pertenece a otro usuario.
+        #
+        # En ambos casos devolvemos 404 para no revelar
+        # información sobre incidencias de otros usuarios.
+
+        if cursor.rowcount == 0:
+
+            conexion.rollback()
+
+            return jsonify({
+                "error": "ticket no encontrado"
+            }), 404
+
+        # ----------------------------------------------------
+        # CONFIRMAR EL BORRADO
+        # ----------------------------------------------------
+
+        # Confirmamos la operación para que MySQL
+        # guarde definitivamente la eliminación.
+        conexion.commit()
+
+        # HTTP 204 significa que la operación se ha
+        # realizado correctamente y no hay contenido
+        # que devolver.
+        return "", 204
+
+    except Error:
+
+        # Si ocurre un error de MySQL, deshacemos
+        # cualquier cambio que no se haya confirmado.
+        if conexion:
+            conexion.rollback()
+
+        # No mostramos información interna de la base
+        # de datos al navegador.
         return jsonify({
-            "error": "ticket no encontrado"
-        }), 404
+            "error": "error interno al eliminar la incidencia"
+        }), 500
 
+    finally:
 
-    # -------------------------------------------------------------------
-    # COMPROBAR PROPIETARIO
-    # -------------------------------------------------------------------
+        # Cerramos el cursor si se ha creado.
+        if cursor:
+            cursor.close()
 
-    # El ticket solo puede ser eliminado por su propietario.
-    #
-    # Si pertenece a otro usuario devolvemos también 404
-    # para no revelar que ese ticket existe.
-    if ticket_encontrado["owner"] != session["username"]:
-        return jsonify({
-            "error": "ticket no encontrado"
-        }), 404
+        # Cerramos la conexión con MySQL.
+        if conexion and conexion.is_connected():
+            conexion.close()
 
-
-    # -------------------------------------------------------------------
-    # ELIMINAR TICKET
-    # -------------------------------------------------------------------
-
-    # Eliminamos el ticket de la lista.
-    tickets.remove(ticket_encontrado)
-
-
-    # Código 204 significa:
-    #
-    # La operación se ha realizado correctamente,
-    # pero no devolvemos contenido en la respuesta.
-    return "", 204
 
 
 # -------------------------------------------------------------------
